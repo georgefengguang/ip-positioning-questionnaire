@@ -1,60 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import submit from '../api/submit.js';
-import exportCsv from '../api/export.js';
-import health from '../api/health.js';
-import { safeEqual, sameOrigin } from '../api/_security.js';
+import { readFile } from 'node:fs/promises';
 
-function response() {
-  return {
-    code: 200,
-    headers: {},
-    body: undefined,
-    setHeader(key, value) { this.headers[key] = value; },
-    status(code) { this.code = code; return this; },
-    json(body) { this.body = body; return this; },
-    send(body) { this.body = body; return this; }
-  };
-}
+const page = await readFile(new URL('../ip定位诊断问卷.html', import.meta.url), 'utf8');
+const migration = await readFile(new URL('../cloudbase/migrations/20260814113438_allow_public_questionnaire_insert.sql', import.meta.url), 'utf8');
+const buildScript = await readFile(new URL('../scripts/build-static.mjs', import.meta.url), 'utf8');
 
-test('security helpers reject mismatched origins and secrets', () => {
-  assert.equal(sameOrigin({ headers: { origin: 'https://example.com', host: 'other.example.com' } }), false);
-  assert.equal(sameOrigin({ headers: { origin: 'https://example.com', host: 'example.com' } }), true);
-  assert.equal(safeEqual('secret', 'secret'), true);
-  assert.equal(safeEqual('secret', 'different'), false);
+test('questionnaire posts directly to the documented CloudBase PG endpoint', () => {
+  assert.match(page, /api\.tcloudbasegateway\.com\/v1\/rdb\/rest\/ip_questionnaire_submissions/);
+  assert.match(page, /Authorization:'Bearer '\+publishableKey/);
+  assert.match(page, /Prefer:'return=minimal'/);
 });
 
-test('submission endpoint rejects invalid methods and bodies', async () => {
-  const getRes = response();
-  await submit({ method: 'GET', headers: {} }, getRes);
-  assert.equal(getRes.code, 405);
-
-  const badRes = response();
-  await submit({ method: 'POST', headers: { host: 'localhost' }, body: {} }, badRes);
-  assert.equal(badRes.code, 400);
+test('public database policy is insert-only and validates payload size', () => {
+  assert.match(migration, /GRANT INSERT .* TO anon/i);
+  assert.doesNotMatch(migration, /GRANT SELECT .* TO anon/i);
+  assert.match(migration, /octet_length\(answers::text\) <= 50000/);
 });
 
-test('submission endpoint absorbs honeypot submissions without database writes', async () => {
-  const res = response();
-  await submit({ method: 'POST', headers: { host: 'localhost' }, body: { answers: {}, website: 'spam.example' } }, res);
-  assert.equal(res.code, 202);
-  assert.match(res.body.id, /^[0-9a-f-]{36}$/);
-});
-
-test('export endpoint requires the administrator token', async () => {
-  const old = process.env.ADMIN_TOKEN;
-  process.env.ADMIN_TOKEN = 'a-long-test-secret';
-  const res = response();
-  await exportCsv({ method: 'GET', headers: { authorization: 'Bearer wrong' } }, res);
-  assert.equal(res.code, 401);
-  process.env.ADMIN_TOKEN = old;
-});
-
-test('health endpoint reports database configuration without exposing it', () => {
-  const old = process.env.DATABASE_URL;
-  delete process.env.DATABASE_URL;
-  const res = response();
-  health({ method: 'GET', headers: {} }, res);
-  assert.deepEqual(res.body, { status: 'ok', databaseConfigured: false });
-  process.env.DATABASE_URL = old;
+test('public build excludes the local admin information page', () => {
+  assert.doesNotMatch(buildScript, /'admin\.html'/);
 });
